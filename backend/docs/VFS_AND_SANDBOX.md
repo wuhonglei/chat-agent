@@ -180,8 +180,9 @@ Agent 和 MCP 工具不应暴露磁盘路径，应使用虚拟路径：
 
 其它 Shell 限制：
 
-- 最大命令长度：50000 字符（`ShellMCPConfig.max_command_chars`，超长在 audit 层拒绝）
+- 最大命令长度：50000 字符（`ShellMCPConfig.max_command_chars`，**大于**该长度才在 audit 层拒绝，见 §5.1）
 - 最大展示输出：50000 字符
+- 高风险模式与 local 路径白名单是两层，返回文本不同，见 §5
 
 每次执行都会按当前 `settings` 组环境变量。`models.providers.dashscope.api_key` 非空时写入 `DASHSCOPE_API_KEY`，供 `image-generation` 脚本（`generate.py`，模型 `qwen-image-3.0-pro`）读取。Nacos 换密钥后，**下一条**命令用新值；空密钥不会把变量写成空串。`local` 后端先继承进程环境再覆盖；Docker 后端只带沙箱自己的环境，没有这份密钥就没有 `DASHSCOPE_API_KEY`。Docker 且 `network_enabled=false` 时，生图的出站 HTTPS 会被关掉。
 
@@ -189,8 +190,7 @@ Agent 和 MCP 工具不应暴露磁盘路径，应使用虚拟路径：
 
 `local` 后端在宿主机以会话 workspace 为 `cwd` 执行命令。执行前会：
 
-1. 校验命令中的绝对路径，要求文件访问落在 `/mnt/user-data/...` 或
-   `/mnt/skills/...` 等允许前缀；
+1. 校验命令中的绝对路径与 `cd` / `pushd`（允许前缀见 §5.2）；
 2. 将虚拟路径替换成宿主机物理路径；
 3. 执行后把 stdout/stderr 中的物理路径再替换回虚拟路径。
 
@@ -198,9 +198,10 @@ Agent 和 MCP 工具不应暴露磁盘路径，应使用虚拟路径：
 `open("/mnt/user-data/workspace/...")` 不会（宿主机通常没有 `/mnt`）。
 local 模式因此注入进程内路径 shim，见 4.2.1。
 
-路径扫描实现在 `shell_mcp/virtual_paths.py`：会跳过引号串与 **heredoc 正文**
+路径扫描实现在 `shell_mcp/virtual_paths.py`：正则会跳过引号内部与 **heredoc 正文**
 （`<<` / `<<-`，不含 `<<<`），避免把 heredoc 内嵌路径或注释里的 `//`、JS/TS 的
-`@/` 导入别名误判为宿主机绝对路径。
+`@/` 导入别名误判为宿主机绝对路径。单行引号若整段就是绝对路径，仍会单独检查
+（`cat "/etc/passwd"`），见 §5.2。
 
 因此开发和排障时，即使实际运行在本机，也应让 Agent 使用虚拟路径。例如：
 
@@ -298,31 +299,91 @@ shim 让这些路径在本机 Python 进程里落到会话物理目录。
 
 ## 5. 命令审计与常见阻断
 
-Shell MCP 会先执行命令审计：
+`shell_exec` 进沙箱前有两层检查。工具参数只有 `command` 和 `timeout`，没有 `description`。看返回文本区分是哪一层：
 
-- 高风险命令会阻断，例如递归删除根目录、`dd if=`、`mkfs`、读取
-  `/etc/shadow`、管道执行远程脚本、写入系统目录、`LD_PRELOAD`、`/dev/tcp/` 等；
-- 中风险命令会执行但追加警告，例如 `chmod 777`、`pip install`、
-  `apt install`、`sudo`、修改 `PATH`。
+| 返回开头 | 层 | 是否执行 |
+|---|---|---|
+| `Error: command is required` | 入参：`command` 缺失或 `""` | 否 |
+| `Error: Command blocked: …` | `audit_command`（local 与 docker 都走） | 否，且没有 `structured_content` |
+| `$ <原命令>` 下一行 `[blocked] …` | local 路径校验 `validate_local_command_paths` | 否；`structured_content.blocked` 为 true |
 
-local 后端还会阻断常见路径逃逸：
+审计日志事件名是 `Sandbox audit`。`command` 只保留前 200 字符，`description` 恒为空（调用点不传）。
 
-- `cd /tmp`、`cd ~`、`cd $VAR` 等不在 `/mnt/user-data` 下的工作目录切换；
-- `file://...` URL；
-- 包含 `..` 的路径；
-- 对 `/` 等根路径的 `cat`、`ls`、`rm`、`cp`、`mv`、`grep`、`find` 等操作。
+### 5.1 命令审计（两种后端）
 
-排障时优先检查：
+实现：`shell_mcp/command_audit.py`，在 `ShellTool.execute` 里、创建 executor 之前调用。
 
-1. 命令是否带 `description`（必填，5-10 个词的用途说明）；
-2. 路径是否使用虚拟前缀；
-3. `agent_mode` 是否大于 0，否则默认不会暴露 `file`/`shell`（工具 `exec`）；
-4. Docker 后端是否能连接 daemon；
-5. 产物是否写入 `/mnt/user-data/outputs/` 后再调用 `present_files`；
-6. heredoc/`<<EOF` 场景若路径校验异常，核对 `virtual_paths.py` 是否把正文误扫为绝对路径；
-7. local 下 Python 脚本 `FileNotFoundError: /mnt/user-data/...`：核对 4.2.1，确认
-   `CHAT_AGENT_VFS_MAPPINGS` 已注入且 `PYTHONPATH` 含 `local_vfs_shim`。
-8. 容器内 SVG / PNG 中文是豆腐块：核对 4.4，不要到浏览器预览里查字体。
+输入检查的 `reason` 原文返回：
+
+| 条件 | `reason` |
+|---|---|
+| 去掉空白后为空（全空白走这里；`""` 在上一层被拒） | `empty command` |
+| 长度 **大于** 50000（正好 50000 放行） | `command too long` |
+| 含空字节 | `null byte detected` |
+
+其余命中高风险时，原因一律是 `security violation detected`，不回传命中了哪条规则。
+
+高风险（先对空白折叠后的整段搜索，再对每个子命令做 `shlex` 拼接后重搜）：
+
+- `rm -r…` 且结尾落在 `/`、`/*`、`~/`、`/home`、`/root`
+- `dd if=`、`mkfs`、`cat /etc/shadow`
+- 重定向写入 `/etc/`、`/usr/bin/`、`/bin/`、`/sbin/`，或 `~/.bashrc`、`.profile`、`.zshrc`、`.bash_profile`
+- 管道到 `sh` / `bash`（`echo hello | sh`）
+- 命令替换或反引号调用 `curl`、`wget`、`bash`、`sh`、`python`、`ruby`、`perl`、`base64`
+- `base64 … -d … |`、读 `/proc/…/environ`、`LD_PRELOAD=` / `LD_LIBRARY_PATH=`、`/dev/tcp/`
+- fork bomb 形态，以及 `while true … & … done`
+
+单独的 `curl https://example.com` 放行。`ls | head` 也放行：`|` 不是审计分句符。
+
+分句只认引号外的 `&&`、`||`、`;`。任一子命令为 block 则整段 block。引号或行尾反斜杠未闭合时不再拆分，整段交给 `shlex.split`；解析失败就 block。因此 `echo "hello` 也会得到 `security violation detected`。高风险扫描不看引号：`echo "cat /etc/shadow"` 同样 block。
+
+中风险仍会执行。格式化输出末尾追加：
+
+```text
+⚠️ Warning: `<完整命令>` is a medium-risk command that may modify the runtime environment.
+```
+
+模式：`chmod 777`、`pip` / `pip3 install`、`apt` / `apt-get install`、`sudo` / `su`、`PATH=`。`npx … && npm install` 不在表里，为 pass。
+
+### 5.2 local 路径校验
+
+仅 `SANDBOX__BACKEND=local` 且本次请求有 `user_id` 与 `conversation_id`。Docker 不跑这层，§5.1 仍然生效。失败原因写在 `[blocked]` 后面。
+
+| 原因前缀 | 何时 |
+|---|---|
+| `Unsafe file:// URL in command:` | 命令中任意 `file://` |
+| `Access denied: path traversal detected` | token 里有 `..` 路径段。带 scheme 且不是 `file://` 的 URL 跳过这项 |
+| `Unsafe working directory change in command:` | `cd` / `pushd`（含 `command` / `builtin` 包装，以及 `$(…)` / 反引号里出现这两个词） |
+| `Unsafe absolute paths in command:` | 其余不在允许前缀里的绝对路径 |
+
+`cd` / `pushd`：无目标、`cd -`、以 `$`、反引号或 `~` 开头，或不在下表「cwd」列的绝对路径，都会拒。无目标和 `cd -` 的文案是 `Unsafe working directory change in command: cd.`，不写出原来的目标。文案只提示 `Use paths under /mnt/user-data`，但 `/mnt/skills` 同样合法。
+
+允许的绝对前缀：
+
+| 前缀 | 作为 `cd` / `pushd` 目标 | 作为其它命令的路径参数 |
+|---|---|---|
+| `/mnt/user-data`、`/mnt/skills`（含 `public` / `custom`） | 允许 | 允许 |
+| `/bin`、`/usr/bin`、`/usr/sbin`、`/sbin`、`/opt/homebrew/bin`、`/dev` | 不允许（`cd /usr/bin` 被拒） | 允许（`ls /bin`、`cat /dev/null`） |
+
+`/etc`、`/tmp`、`/home`、`/usr/lib` 以及 `/opt` 下除 homebrew bin 以外的路径不在表内（`cat /etc/passwd`、`python /tmp/a.py`、`ls /usr/lib` 被拒）。
+
+单独的参数 `/` 只对 `awk`、`cat`、`cp`、`du`、`find`、`grep`、`head`、`less`、`ln`、`ls`、`more`、`mv`、`rm`、`sed`、`tail`、`tar` 拦截（`ls /` 拒绝）。绝对路径正则要求 `/` 后面还有字符，所以 `echo /` 能通过这层。
+
+扫描会跳过 heredoc 正文（`<<` / `<<-`，不含 `<<<`）和引号内部，但**单行**引号若本身就是绝对路径仍会查（`cat "/etc/passwd"` 拒绝）。多行引号内部不扫。`https://` 不算绝对路径。`cat <<EOF` 后接一行 `/etc/passwd` 再 `EOF`，路径层放行。
+
+通过后才把虚拟路径换成物理路径执行，并把 stdout/stderr 里的物理路径掩回虚拟路径。
+
+### 5.3 排障顺序
+
+1. `Error: Command blocked` 查 §5.1；`[blocked]` 查 §5.2。Docker 上不会出现路径类 `[blocked]`。
+2. `security violation detected` 不指名规则：对照高风险表，并检查引号是否闭合。
+3. 宿主机路径（`/etc`、`/tmp`、仓库里的 `backend/data/...`）在 local 会被拒。改用 `/mnt/user-data/...` 或 `/mnt/skills/...`。
+4. `agent_mode` 大于 0，否则默认不暴露 `file` / `shell`（工具 `exec`）。
+5. Docker 后端要能连上 daemon，否则直接失败，不会退回 local。
+6. 给用户看的产物写入 `/mnt/user-data/outputs/` 后再调用 `present_files`。
+7. heredoc 里的路径被误伤时，核对 `virtual_paths.py` 是否把正文扫成了绝对路径。
+8. local 下 Python `FileNotFoundError: /mnt/user-data/...`：核对 §4.2.1，确认 `CHAT_AGENT_VFS_MAPPINGS` 已注入且 `PYTHONPATH` 含 `local_vfs_shim`。
+9. 容器内 SVG / PNG 中文是豆腐块：核对 §4.4，不要到浏览器预览里查字体。
 
 ## 6. 与附件 RAG 的关系
 
