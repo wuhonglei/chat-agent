@@ -1,6 +1,123 @@
-# 模型配置问题分析与改进方案
+# 模型配置
 
-> 基于 Hermes Agent 和 OpenCode 配置架构的对比分析
+> **状态：`providers` + `scenarios` 已落地。** 文首「现网实现摘要」以源码为准。从「历史问题分析」起是改造前的对照稿（当时每个模型各写一份 `api_key` / `api_base`），不要按那一节去配 Nacos。其中的 key 片段是占位，不是可用凭证。
+
+## 现网实现摘要
+
+核对：`backend/app/schemas/config.py`（`ModelsConfig`、`ProviderConfig`、`ScenarioConfig`、`ProviderModelMeta`）、`backend/app/services/base_service/model_resolver.py`、`backend/app/core/config.py` 的 `validate_models_config`、`backend/app/api/chat.py`、`backend/app/api/models.py`。
+
+### 意图
+
+同一供应商的 `base_url` 与 `api_key` 只配一次。场景用 `provider/model_name` 引用选默认模型。对话里能选的模型是 `text_generation` 的默认模型加上 `alternatives`。运行时 `LLMConfig` 由 `ModelResolver` 拼出来。
+
+`embedding_model` 是 Settings 上的独立字段，不走 `models.scenarios`。
+
+### 配置形状
+
+Nacos（或能被 Settings 解析的配置源）里的 `models` 块：
+
+```yaml
+models:
+  providers:
+    example:
+      base_url: https://example.invalid/v1
+      api_key: "<from-secret-store>"
+      models:
+        demo-model:
+          name: Demo
+          description: 可选说明
+          context_limit: 128000
+          # max_output_tokens: 4096   # 省略则按 context_limit 推断
+          capabilities: [text, image] # 缺省只有 text
+  scenarios:
+    text_generation:
+      default_model: example/demo-model
+      alternatives: []
+    title_generation:
+      default_model: example/demo-model
+    summarization:
+      default_model: example/demo-model
+    vision:
+      default_model: example/demo-model
+```
+
+约束：
+
+- 引用格式是 `provider_name/model_key`。只按第一个 `/` 切开。`model_key` 必须是该 provider 下 `models` 的键，解析后的 `model_name` 就是这个键。
+- `context_limit` 必填且大于 0。`capabilities` 只允许 `text` 与 `image`，缺省 `["text"]`。
+- `ProviderConfig.options` 目前没有读取方。超时和重试写在这里不会进 OpenAI 客户端。
+- 密钥留在 Nacos。不要把真实 key 写进仓库文档。
+
+### 启动校验
+
+`Settings` 构造时调用 `validate_models_config`。失败则进程起不来。
+
+| 检查 | 范围 |
+|------|------|
+| 场景必须存在 | `text_generation`、`title_generation`、`summarization`、`vision` |
+| 引用可解析 | 所有场景的 `default_model` 与 `alternatives`：两侧都非空的 `provider/model_key`，provider 与模型都存在 |
+| 必须含 `image` | 仅 `vision` 的默认模型与 alternatives |
+
+`judge` 和 `subagent_execution` 不是启动必填。缺了不会在启动时报错。
+
+### 谁读哪个场景
+
+`resolve_scenario` 只解析该场景的 `default_model`。`alternatives` 不会在调用失败时自动换模。
+
+| 场景 | 调用点 | 行为 |
+|------|--------|------|
+| `text_generation` | 聊天 `model_id` 为空或解析失败时的回退；`GET /api/chat/models`；健康检查 `probe_llm`（对该模型的 `base_url` 调 `models.list()`） | 列表顺序是 default 在前，再接 alternatives，重复引用去掉 |
+| `title_generation` | `ChatService` 生成标题 | 只用 default |
+| `summarization` | 会话手动压缩，以及 `context_summary_service` | 只用 default |
+| `vision` | `ask_vision_model`（主模型不支持图片时，`vision_analyze` 的兜底） | 取图与分流见 `backend/docs/MCP_CONFIG_ANALYSIS.md` §4.5 |
+| `subagent_execution` | `resolve_subagent_llm`（`subagent.scenario` 默认这个名字） | 场景不存在或解析失败时用父对话模型 |
+| `judge` | `judge_llm_caller`（`eval_worker.judge_model_scenario` 默认 `judge`） | 启动不校验场景是否存在，也不要求 `image`。见 `backend/docs/EVAL_OPS.md` |
+
+### 对话选模
+
+- `GET /api/chat/models` 需要登录。响应只有 `model_id`、`title`、`description`、`image_support`，没有密钥和 `base_url`。前端 axios 把 snake_case 转成 camelCase（`imageSupport`）。
+- `image_support` 为真，当且仅当 `capabilities` 含 `image`。
+- `POST /api/chat/stream` 的 `model_id` 使用同一个引用。空字符串，或 `ModelResolverError`（没有 `/`、未知 provider、未知模型），会打 warning 后改用 `text_generation` 的默认模型，不返回 400。
+- 请求的 `content_blocks` 里有 `type=image`，并且解析之后的模型 `image_support` 为假，才返回 `400`，`detail` 为 `当前模型不支持图片输入`。一个无法解析的 `model_id` 再带图片时，看的是默认模型能不能看图。
+- 前端在模型列表里还找不到当前 `modelId` 时，`useModelImageSupport` 把图片能力当成 `true`。列表返回后，已有图片上下文的会话会禁用 `imageSupport=false` 的选项；对当前不支持图片的模型上传，会提示先切换模型。
+
+### 输出 token 预留
+
+省略 `max_output_tokens` 时按 `context_limit` 推断（`infer_max_output_tokens`）：
+
+| `context_limit` | 推断值 |
+|-----------------|--------|
+| ≤ 4096 | `max(512, limit / 4)` |
+| ≤ 8192 | `max(1024, limit / 4)` |
+| ≤ 32768 | 4096 |
+| ≤ 131072 | 8192（128000 落在这一档） |
+| ≤ 262144 | 16384 |
+| ≤ 1048576 | 32768 |
+| 更大 | 65536 |
+
+写了 `max_output_tokens` 就用配置值，不再推断。
+
+### 热更新与缓存
+
+模型列表走进程内 L1：namespace `models`，key `global`，TTL 300 秒（`backend/app/core/local_cache.py`）。`reload_settings()` 只清当前进程的这份缓存。其它 worker 要等自己重载，或等 TTL。已经解析进 `LLMConfig` 的对话请求沿用当时的密钥；下一次 `resolve_model_ref` / `resolve_scenario` 读的是新的 Settings。
+
+Shell 生图另读 `models.providers.dashscope.api_key`，在每条命令执行时注入 `DASHSCOPE_API_KEY`。没有这个 provider，或 key 为空、不是字符串，不会清掉进程里已经存在的同名环境变量。细节见 `backend/docs/VFS_AND_SANDBOX.md`。
+
+### 常见启动失败
+
+| 异常文案 | 原因 |
+|----------|------|
+| `models.scenarios 必须包含 '...'` | 四个必填场景缺一 |
+| `模型引用非法` | 引用里没有 `/`，或 `/` 某一侧为空 |
+| `引用了不存在的 provider` / `下不存在的模型` | 名字和 `providers.*.models` 的键不一致 |
+| `vision 引用的模型必须支持图片输入` | `vision` 的 default 或 alternatives 的 `capabilities` 没有 `image` |
+| `context_limit` 校验失败 | 某个模型元数据缺 `context_limit`，或值不是正整数 |
+
+---
+
+## 历史问题分析
+
+> 基于 Hermes Agent 和 OpenCode 配置架构的对比分析。下面的目录和章节描述的是改造前的问题，不是当前配置格式。
 
 ## 目录
 
@@ -15,7 +132,7 @@
 
 ## 1. 问题概述
 
-当前模型配置文件存在以下三个主要问题：
+改造前的配置存在以下三个主要问题（现网已是 `providers` + `scenarios`，见文首摘要）：
 
 | 问题 | 严重程度 | 影响范围 |
 |------|----------|----------|
@@ -68,7 +185,7 @@ model:
 XIAOMI_API_KEY=***
 ```
 
-#### 当前配置（问题示例）
+#### 改造前的配置（问题示例，不要照抄）
 
 ```yaml
 # ❌ 每个模型重复 api_key + api_base
