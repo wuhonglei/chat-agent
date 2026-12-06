@@ -18,6 +18,7 @@
 - `mem0/README.md`：Mem0 产品语义分析与治理方案稿；**现网 HTTP / 管理页契约以** `backend/docs/用户管理.md` **为准**
 - `CONVERSATION_SEARCH_OPTIMIZATION.md`：会话搜索索引（`content_text` / `content_tsv`）、`plainto_tsquery('zhcfg')`、zhparser 镜像与触发器排障
 - `cache_design.md`：L1/L2 缓存现网范围、fail-open 行为、配置与排障
+- `model-config-analysis.md`：文首「现网实现摘要」是 `models.providers` / `models.scenarios` 的解析、启动校验、选模回退与输出 token 推断；其后是改造前的问题分析，不要按那一节配 Nacos
 - `图表可视化展示.md`：图表渲染相关说明
 - `nginx-cache-analysis.md`：Nginx 缓存分析
 - `messages表字段精简计划.md`：消息表现网字段、已下线字段与排障核验
