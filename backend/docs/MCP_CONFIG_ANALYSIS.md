@@ -18,7 +18,7 @@
 | `time` | fastmcp | `app.mcp.mcp_servers.time_mcp.server` | 时间查询 |
 | `weather` | fastmcp | `app.mcp.mcp_servers.weather_mcp.server` | 天气查询 |
 | `tavily` | fastmcp | `app.mcp.mcp_servers.tavily_mcp.server` | 联网搜索 |
-| `code` | fastmcp | `app.mcp.mcp_servers.code_exec_mcp.server` | 代码执行沙箱 |
+| `code` | fastmcp | `app.mcp.mcp_servers.code_exec_mcp.server` | Piston 代码执行。LLM 名 `code_execute_code`。地址在 `env.piston_base_url`；默认 `env` 为空，缺键则本 server 注册失败。默认只进普通对话 |
 | `file` | fastmcp | `app.mcp.mcp_servers.file_mcp.server` | 文件操作（含 `present_files`、`publish_site`） |
 | `skill_manager` | fastmcp | `app.mcp.mcp_servers.skill_manager_mcp.server` | Agent Skill 加载 |
 | `shell` | fastmcp | `app.mcp.mcp_servers.shell_mcp.server` | Shell 命令执行（工具 bare 名 `exec`，LLM 侧多为 `shell_exec`） |
@@ -44,7 +44,7 @@ class MCPServerEntry(BaseModel):
     headers: dict[str, str]                 # http: 请求头
     command: str | None                     # stdio: 可执行文件
     args: list[str]                         # stdio: 命令行参数
-    env: dict[str, str]                     # stdio: 环境变量
+    env: dict[str, str]                     # fastmcp 业务参数，或 stdio 子进程环境变量
 ```
 
 ### 3.2 三种传输方式
@@ -70,16 +70,19 @@ class MCPServerEntry(BaseModel):
 
 在配置中设置 `enabled: false` 即可禁用某个 Server，无需修改代码：
 
+键名必须与上一节表格一致。写成 `weather-mcp` 不会关掉 `weather`，只会多出一个没有模式列表引用的条目。
+
 ```yaml
 # .env 或 Nacos
-MCP__MCP_SERVERS='{"weather-mcp": {"enabled": false}}'
+MCP__MCP_SERVERS='{"weather": {"enabled": false}}'
 ```
 
-或在 Python 配置中：
-```python
+或在配置中：
+
+```yaml
 mcp:
   mcp_servers:
-    weather-mcp:
+    weather:
       enabled: false
 ```
 
@@ -194,6 +197,24 @@ LLM 可见名是 `vision_analyze`（server `vision`，bare `analyze`）。工具
 `tests/mcp/test_backfill_tool_names.py` 也已删除——它按路径加载该脚本，缺文件时会在 pytest
 **收集阶段**直接 `FileNotFoundError`（会让整个 `uv run pytest` 中断）。如需重新迁移历史消息，
 按上面的字段约定重写该脚本。
+
+### 4.6 代码执行（`code` / Piston）
+
+HTTP 契约、超时差异和 curl 示例见 `backend/README.md` 的「代码执行（Piston）」。这里只记配置和加载。
+
+| 项 | 现网 |
+|---|---|
+| Server 键 | `code`（`CODE_SERVER`）。不是 `code-exec-mcp` |
+| 业务参数 | `mcp.mcp_servers.code.env.piston_base_url` |
+| LLM 工具 | `code_execute_code`。`list_runtimes` 在模块加载时禁用 |
+| 默认可见性 | `normal_mode_servers` 含 `code`；`agent_mode_servers` 不含。Agent 模式默认用 `shell_exec` |
+| 注册 | `MCPRegistry._inject_server_config` 在 import server 之前调用 `code_exec_mcp.config.configure` |
+
+`configure` 经 `require_env` 读取 `piston_base_url`。缺键时抛出 `KeyError: Missing MCP server env key: 'piston_base_url'`。`_load_from_config` 捕获后打 `Failed to register MCP Server`，跳过该 server，进程继续启动。内置默认 `env` 是空字典，所以只靠代码默认值时 `code` 不会进工具列表。
+
+HTTP `POST /api/code/execute` 不走 `get_config()`，而是直接读 `settings.mcp.mcp_servers["code"].env["piston_base_url"]`。同一处缺失在 HTTP 上是未捕获 `KeyError`，响应 HTTP 500。
+
+工具侧 `run_timeout` 默认 3000 毫秒；HTTP 写死 30000 毫秒。两边都把 `version` 默认成 `*`。沙箱限制写在 `execute_code` 的工具描述里：无 `pip`/`npm install`、无出站网络、结果必须打印出来。
 
 ## 5. 与历史方案差异
 
