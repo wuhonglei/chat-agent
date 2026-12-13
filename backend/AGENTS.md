@@ -360,7 +360,7 @@ logger.exception("Unhandled exception", error=e)
 
 1. **API 密钥**：通过环境变量或 Nacos 配置中心管理，不硬编码
 2. **JWT 认证**：使用 RSA 密钥对，私钥签名、公钥验证
-3. **代码执行沙箱**：使用 RestrictedPython 实现安全的代码执行环境
+3. **代码执行沙箱**：通过 Piston（`app/mcp/mcp_servers/code_exec_mcp` 与 `POST /api/code/execute`）。地址在 `mcp.mcp_servers.code.env.piston_base_url`，说明见 `README.md` 代码执行一节
 4. **SQL 注入防护**：使用 SQLModel/SQLAlchemy ORM，参数化查询
 5. **CORS**：生产环境需要配置允许的域名
 
@@ -401,7 +401,7 @@ docker run -d \
 
 1. **数据库模型变更**：修改 `app/models/` 后，需要生成并执行 Alembic 迁移
 2. **新增 API**：在 `app/api/` 创建路由文件，在 `app/main.py` 注册
-3. **新增 MCP Server**：在 `app/mcp/mcp_servers/` 创建，并在 `app/mcp/registry.py` / 相关配置中注册
+3. **新增 MCP Server**：在 `app/mcp/mcp_servers/` 实现 FastMCP，并写入 `mcp.mcp_servers`。`MCPRegistry` 按这份配置加载，不必改 `registry.py`
 4. **配置变更**：在 `app/schemas/config.py` 定义模型，在 `app/core/config.py` 使用
 5. **Agent 开发**：继承 `BaseAgent`；主对话能力优先扩展 `ChatSessionAgent`（及 `tool_*` / `agents/utils/`）；流式入口优先语义化命名（例如 `stream_session_events`），统一抽象仍遵循 `stream_execute` 约定
 6. **VFS / 沙箱路径**：用户数据布局与虚拟路径约定见 `app/vfs/paths.py` 与 `docs/VFS_AND_SANDBOX.md`

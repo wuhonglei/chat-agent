@@ -200,21 +200,32 @@ make test
 
 ---
 
-## 代码执行 API（/api/code/execute）
+## 代码执行（Piston）
 
-### 接口说明
+HTTP 与 MCP 工具都走 `pyston.PystonClient`。配置键是 `mcp.mcp_servers.code`，Piston 地址在 `env.piston_base_url`。键名不是 `code-exec-mcp`。
 
-- 路径：`POST /api/code/execute`
-- 请求体：
-  - `code: string`
-  - `language: "python" | "javascript" | "typescript"`
-- 响应：`ApiResponse[CodeExecResponse]`
+内置默认的 `code` 条目只有模块路径，`env` 为空。不补上 `piston_base_url` 时，两条入口都会失败，失败方式不同（见下方排障）。
 
-服务端通过 Piston 沙箱执行代码，基础地址来自：
+```yaml
+mcp:
+  mcp_servers:
+    code:
+      env:
+        piston_base_url: "http://piston:2000"
+```
 
-- `settings.mcp.mcp_servers["code-exec-mcp"].env["piston_base_url"]`
+加载细节见 `docs/MCP_CONFIG_ANALYSIS.md` 的「代码执行」。
 
-### 请求示例
+### HTTP：`POST /api/code/execute`
+
+路由没有登录依赖。请求体两个字段都必填，没有默认值：
+
+- `code: string`
+- `language: "python" | "javascript" | "typescript"`
+
+服务端写死 `version="*"`、`stdin=""`、`run_timeout=30000`（毫秒）。请求体里不能改超时或传入 stdin。
+
+响应是 `ApiResponse[CodeExecResponse]`：`language`、`version`、`run`，以及 Piston 返回了编译阶段时才有的 `compile`。每个阶段含 `stdout`、`stderr`、`output`、`code`、`signal`。
 
 ```bash
 curl -X POST "http://localhost:8000/api/code/execute" \
@@ -225,17 +236,34 @@ curl -X POST "http://localhost:8000/api/code/execute" \
   }'
 ```
 
-### 响应字段（核心）
+`settings.mcp.mcp_servers["code"]` 不存在，或该条目的 `env` 里没有 `piston_base_url` 时，处理函数抛出未捕获的 `KeyError`。全局异常处理返回 HTTP 500，正文 `code=500`、`msg=服务器内部错误，请稍后重试`。
 
-- `run.stdout` / `run.stderr` / `run.output`
-- `run.code` / `run.signal`
-- `compile.*`（仅编译型语言在有编译阶段时返回）
+### MCP 工具：普通对话里的 `code_execute_code`
 
-### 使用与排障建议
+LLM 名是 `code_execute_code`（server `code`，bare `execute_code`）。默认只在 `normal_mode_servers`。Agent 模式的默认列表没有 `code`，那边的计算走 `shell_exec`。
 
-- 若输出为空，先确认代码中有显式输出（如 `print` / `console.log`）
-- 编译或运行错误优先看 `stderr`
-- 若全部请求失败，优先检查 Piston 地址连通性与配置注入
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| `code` | 必填 | 要执行的源码 |
+| `language` | `python` | `python` / `javascript` / `typescript` |
+| `stdin` | `""` | 标准输入 |
+| `version` | `*` | 语言版本，`*` 表示 Piston 上的最新版本 |
+| `run_timeout` | `3000` | 运行阶段超时，单位毫秒。与 HTTP 的 30000 不是同一个数 |
+
+`list_runtimes` 在 `code_exec_mcp/server.py` 加载时被 `mcp.disable`，工具列表里没有它，也没有 `code_list_runtimes`。
+
+工具描述写给模型的沙箱限制：
+
+- 要用 `print` 或等价方式把结果打出来。没有 stdout/stderr 时，`format_results` 给模型的文本是「（无输出）」。
+- 不支持 `pip` / `npm install`，也不支持出站网络。违反时常见终止信号是 `SIGKILL`。被杀掉的 `import` 不要原样再调一次。
+- 不能直接跑 HTML。
+
+### 排障
+
+- 启动日志出现 `Failed to register MCP Server` 且 `server_name=code`：`configure()` 没拿到 `piston_base_url`（`KeyError: Missing MCP server env key: 'piston_base_url'`）。进程仍会起来，聊天里没有 `code_execute_code`。HTTP 随后会 500。
+- 输出为空：代码没有 `print` / `console.log`。
+- 编译或运行失败：看 `stderr` 和 `signal`。
+- 地址写在 `code-exec-mcp` 或 `weather-mcp` 这类旧后缀上不会生效。现网 server 键是 `code`、`weather`、`tavily` 等短名。
 
 ---
 

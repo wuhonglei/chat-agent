@@ -23,7 +23,7 @@
 - `messages表字段精简计划.md`：消息表现网字段、已下线字段与排障核验
 - `agent_observability/langfuse_integration.md`：Langfuse 自托管接入、trace 约定、`report_images` 脱敏、score 同步脚本与排障手册
 - `agent_evaluator/rule_evaluator_design.md`：实时规则评估器指标与告警（含现网对接说明）
-- `/backend/README.md`：聊天附件链路、v4 上传存储、静态站发布（`/api/sites` + `publish_site`）、Nacos 开发隧道、代码执行 API、聊天 SSE
+- `/backend/README.md`：聊天附件链路、v4 上传存储、静态站发布（`/api/sites` + `publish_site`）、Nacos 开发隧道、Piston 代码执行（HTTP 与 `code_execute_code`）、聊天 SSE
 - `/frontend/README.md`：Chat 内容块/附件约束、侧栏预览与站点发布、文件 diff、SSE 事件约定
 
 ### 规划方案
@@ -60,8 +60,7 @@
 - `用户管理.md`：用户模块、短信 Redis 鉴权与 Mem0 记忆集成（Platform v3 / 自建 OSS 分流、管理页分页/筛选含 `category`、治理字段、检索规则闸门）
 - `EVAL_OPS.md`：评估 Worker、Bad Case 复核队列、CI 门禁 / replay 运维手册；§2.1 为线上裁判的历史对话与图片（门禁脚本不走这条）
 - `MEMORY_GOVERNANCE_WORKER.md`：记忆治理 Worker（`memory_worker.main`）配置、选人规则、本地验证与未完成项；对应 compose 服务 `memory-governance`（`enabled` 默认 `true`，04:00 日跑聊天活跃用户 + 周日 04:00 周扫沉睡用户）
-- `COMPONENT_TOOLS_PRD.md`：组件工具接入说明（已对齐当前字段）
-- `MCP_CONFIG_ANALYSIS.md`：MCP 配置与加载机制、工具命名双轨与唯一 bare 别名回退；`subagent` 默认注册但不进模式列表；`vision_analyze` 取图与主模型直传 / `vision` 场景兜底
+- `MCP_CONFIG_ANALYSIS.md`：MCP 配置与加载机制、工具命名双轨与唯一 bare 别名回退；`subagent` 默认注册但不进模式列表；`vision_analyze` 取图与主模型直传 / `vision` 场景兜底；代码执行 server 键是 `code`，Piston 地址在 `env.piston_base_url`（§4.6）
 - `VFS_AND_SANDBOX.md`：Agent 模式虚拟文件系统、file/shell MCP（工具 `exec`，命令长度上限 50000；`shell_exec` 默认 60s、schema 上限 5 分钟，网关不再套 60s；`read_file` 拒绝图片）、`publish_site`、独立 `data/sites` 快照根、local `CHAT_AGENT_VFS_MAPPINGS` / `local_vfs_shim`、生图密钥注入、后端镜像 SVG 字体（`fonts/local.conf` + `cairosvg`）、内置技能 `diagram-design`（§2.2：加载、outputs 预览、导出脚本）、沙箱执行与排障手册
 - `TOOL_RESULT_AND_CONTEXT.md`：工具结果硬上限、统一上下文守卫、窗口外摘要、手动全量压缩与 `last_summarized_message_ids`
 - `LLM_RELIABILITY.md`：LLM 建连重试、错误分类与进程级熔断手册
@@ -76,7 +75,6 @@
 
 ### 历史文档
 
-- `USER_DATA_DIRECTORIES.md`：外部项目目录约定说明（本项目当前未使用）
 - `confluence.md`：Confluence 相关历史设计
 - `install_postgresql_mac.md` / `install_postgresql_centos.md`：环境安装参考
 - `生成非对称密钥.md`：密钥生成脚本说明
