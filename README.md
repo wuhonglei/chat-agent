@@ -115,7 +115,7 @@ vp dev
 - 头像：`POST /api/avatars/upload`、`GET /api/avatars/{filename}`
 - 文件：`POST /api/file/upload`、`GET /api/file/preview/{user_id}/{storage_key}`
 - 代码执行：`POST /api/code/execute`
-- 健康检查：`/api/health`、`/api/health/mcp`、`/api/health/mcp_config`
+- 健康检查：`GET /api/health/live`（进程存活）、`GET /api/health/ready`（Postgres + Redis，失败 503）、`GET /api/health`（深度诊断，含 LLM）。契约见 `backend/docs/SLO.md` §4.1
 
 ## 目录结构
 

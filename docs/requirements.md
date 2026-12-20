@@ -108,9 +108,9 @@
 
 ### 4.3 聊天与健康检查
 - `POST /api/chat/stream`
+- `GET /api/health/live`
+- `GET /api/health/ready`
 - `GET /api/health`
-- `GET /api/health/mcp`
-- `GET /api/health/mcp_config`
 
 ### 4.4 用户与文件
 - `GET /api/user/detail`

@@ -69,7 +69,7 @@ curl -s http://localhost:8000/metrics | rg 'process_resident_memory_bytes_custom
 
 ## 5. 健康探活指标
 
-由 `/api/health/ready` 与 `/api/health` 在探活时顺带写入（不另开采集线程）。多 worker 下带 `pid` label，与进程指标一致；scrape 时由 multiprocess collector 聚合。
+由 `/api/health/ready` 与 `/api/health` 在探活时顺带写入（不另开采集线程）。L1 缓存命中时直接返回旧探活结果，不会重写这些 Gauge，因此需要周期性请求上述接口（见 `deploy/monitoring/README.md`）。多 worker 下带 `pid` label，与进程指标一致；scrape 时由 multiprocess collector 聚合。探活 HTTP 契约见 `SLO.md` §4.1。
 
 | 指标名 | 类型 | 标签 | 含义 |
 |--------|------|------|------|
