@@ -1,6 +1,6 @@
 # SLO / 错误预算规则（导入现有 Prometheus 平台）
 
-**最后核对**：2026-08-21
+**最后核对**：2026-12-20
 
 本仓库**不**内嵌 Prometheus / Alertmanager。规则 YAML 放在 [`deploy/prometheus/`](../../deploy/prometheus/)，由运维导入现有 Prometheus 平台。
 
@@ -74,3 +74,36 @@ slo:http_error_budget:remaining_30d
 | Prometheus SLO | 过去一段时间可用性与错误预算还剩多少 |
 
 LLM **不**进入 ready：上游挂了重启本进程无效，由 `ChatAgentLLMUnreachable` 告警。
+
+### 4.1 现网探活契约
+
+实现：`app/api/health.py`、`app/core/health_probes.py`。三个接口都不要求登录。访问日志按前缀跳过 `/api/health`。仓库里**没有** `/api/health/mcp`、`/api/health/mcp_config`。
+
+| 路径 | 探什么 | HTTP | `data.status` |
+|------|--------|------|----------------|
+| `GET /api/health/live` | 进程能响应即可，不碰依赖 | 始终 200 | `alive` |
+| `GET /api/health/ready` | Postgres `SELECT 1` + Redis `PING`，并带上本 worker 连接池 | 硬依赖失败 → **503** | `healthy` / `unhealthy` |
+| `GET /api/health` | ready 的两项 + `text_generation` 场景的 `models.list()` | 硬依赖失败 → **503**；仅 LLM 失败仍 **200** | `healthy` / `degraded` / `unhealthy` |
+
+成功响应走统一包装 `{code, msg, data}`。503 时 HTTP 状态码是 503，body 里 `code=1`，`data` 仍是探活结果。`ready` 布尔值只看 Postgres 与 Redis，LLM 失败时 `ready` 仍为 `true`。
+
+依赖字段形状（`postgres` / `redis` / `llm`）：
+
+```json
+{"status": "ok", "latency_ms": 1.23, "error": null}
+```
+
+`status` 只有 `ok` 或 `unavailable`。`db_pool` 为 `{size, checkedout, overflow, checkedin}`，是**当前 worker** 的 SQLAlchemy 池快照，不是全集群合计。
+
+探活超时 3 秒。Postgres / Redis 结果缓存在 L1 namespace `health`（key `postgres` / `redis`，TTL 5 秒）；LLM 缓存在 `health_llm` / `llm_probe`（TTL 30 秒）。命中缓存时直接返回旧结果，**不会**再写 `health_dependency_up`。因此依赖 Gauge 要靠周期性请求 `ready` 或深度检查来刷新，见 `deploy/monitoring/README.md` 的每分钟 cron。
+
+编排用法：
+
+- Compose 后端 healthcheck 打 `GET /api/health/live`（`curl -f http://127.0.0.1:8000/api/health/live`），避免 Redis/LLM 抖动把容器标成 unhealthy。
+- `deploy.sh` 的零停机与最终健康检查打的是 `GET /`（返回 `name` / `version` / `status: running`），同样不探依赖。
+- 摘流、就绪判断用 `/api/health/ready`。深度排障用 `/api/health`。
+
+```bash
+curl -sS -D- http://localhost:8000/api/health/ready
+curl -sS http://localhost:8000/api/health
+```

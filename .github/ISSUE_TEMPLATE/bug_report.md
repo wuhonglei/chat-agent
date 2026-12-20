@@ -11,7 +11,7 @@ assignees: ''
 
 - [ ] 前端（`frontend/`，React + Vite+）
 - [ ] 后端（`backend/`，FastAPI）
-- [ ] MCP / 工具调用（含健康检查 `/api/health/mcp*`）
+- [ ] MCP / 工具调用（健康检查见 `/api/health/live`、`/api/health/ready`、`/api/health`）
 - [ ] Webhooks（`webhooks/`）
 - [ ] 部署 / Docker Compose
 - [ ] 文档（`docs/`）
