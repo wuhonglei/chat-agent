@@ -140,7 +140,7 @@ frontend/
 - `finalize_round`
 - `done`
 
-服务端会在 SSE JSON envelope 中注入 `seq`。前端在流式处理中记录最近消费的 `seq`，页面恢复时可调用 `POST /api/chat/stream/resume` 继续读取仍处于活动状态的助手消息流。
+续传游标在 SSE 标准 `id:` 行，**不在** JSON envelope 里。`src/services/chat.ts` 解析 `event.id` 写入 `lastEventId`；续流时通过请求头 `Last-Event-ID` 回传。页面恢复时若最后一条助手消息仍是 `pending`，会调用 `POST /api/chat/stream/resume`。缓冲在 Redis Stream，可跨 worker；从历史消息重建时无法得知精确游标，会从 `0` 开始。TTL 过期或缓冲不存在时，续流接口返回空 SSE。
 
 前端事件类型定义见 `src/interfaces/apiRequest.ts`，流式处理入口见 `src/services/chat.ts` 与 `src/hooks/chat.ts`。
 

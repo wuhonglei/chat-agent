@@ -137,18 +137,23 @@ await chatAPI.updateMessageFeedback(messageId, "dislike", {
 
 ### 3.1 后端消息格式
 
-后端使用 `data:` 行返回 JSON（不使用 `event:` 行）：
+后端使用 `data:` 行返回 JSON（不使用 `event:` 行）。每条帧还带标准 `id:` 行（1-based 整数），由 Redis 版 `StreamRelay` 在转发时加上。JSON **没有** `seq` 字段：
 
 ```text
-data: {"type":"ack","data":{...},"seq":1}
+id: 1
+data: {"type":"ack","data":{...}}
+
+id: 4
+data: {"type":"content_block","data":{"op":"append","block":{...}}}
 ```
 
-前端在 `src/services/chat.ts` 中对 `event.data` 做两步处理：
+前端在 `src/services/chat.ts` 中对每条事件做三步处理：
 
 1. `JSON.parse(event.data)`
 2. `camelcaseKeys(..., { deep: true })`
+3. 把 `event.id` 解析为整数，写入 `lastEventId`（仅当解析结果 `> 0`）
 
-因此后端蛇形字段（例如 `updated_at`、`message_metadata`）会变为前端驼峰字段（`updatedAt`、`messageMetadata`）。`seq` 由后端 `StreamRelay` 注入；前端记录最近消费的 `seq`，续流时通过 `Last-Event-ID` 请求头传回后端。
+因此后端蛇形字段（例如 `updated_at`、`message_metadata`）会变为前端驼峰字段（`updatedAt`、`messageMetadata`）。续流时，`streamWithSSE` 仅在 `lastEventId > 0` 时设置请求头 `Last-Event-ID`。后端 `_parse_last_event_id` 对缺失或无法解析的头按 `0` 处理。
 
 ### 3.2 事件类型（按典型时序）
 
@@ -182,8 +187,10 @@ data: {"type":"ack","data":{...},"seq":1}
 
 - 前端通过 `type` 分发消息，不依赖 SSE `event` 字段。
 - `content_block` 的 `op=done` 只表示内容块流结束；顶层 `done` 才表示本次消息流完成。
-- 前端会记录最近消费的 `seq`；页面恢复时若最后一条助手消息仍是 `pending`，会尝试 `POST /api/chat/stream/resume`。
-- 续流只对后端进程内仍活动的流有效；生成完成、进程重启或缓冲被移除后，续流接口返回空 SSE。
+- 前端会记录最近消费的 SSE `id`（`lastEventId`）；页面恢复时若最后一条助手消息仍是 `pending`，会尝试 `POST /api/chat/stream/resume`。
+- 从历史消息重建续流上下文时无法得知精确游标，`buildStreamResumeContextFromMessages` 把 `lastEventId` 设为 `0`，此时请求不带 `Last-Event-ID`，后端从流开头回放。
+- 续流缓冲在 **Redis Stream**，可跨 worker / 进程共享（需 Redis 可达）。进程重启后，只要 Redis 里该助手消息的缓冲仍在 TTL 内，续流仍可用。
+- 活跃流 TTL 默认 7200 秒（`CHAT_STREAM__SSE_STREAM_TTL_SECONDS`）；`close` 后默认 1800 秒（`CHAT_STREAM__SSE_STREAM_CLOSED_TTL_SECONDS`）。终态且 stream key 仍在时，续流会回放 `Last-Event-ID` 之后的剩余事件。meta 不存在，或终态且 stream key 已过期时，`has_stream` 为假，接口返回空 SSE。
 - 传输错误会由 `fetch-event-source` 自动重试，当前指数退避参数在 `src/services/chat.ts`：最多 `8` 次，最长约 `60s`，基础间隔 `1000ms`。
 - 用户点击停止时，前端调用 `POST /api/chat/stream/stop`；后端可能将助手消息保存为 `stopped`，并尽力保留停止前已聚合的内容块。
 
@@ -210,7 +217,7 @@ sequenceDiagram
     API-->>FE: 返回消息列表
 
     FE->>API: POST /api/chat/stream/resume（如最后助手消息仍 pending）
-    API-->>FE: 返回 seq 之后的活动流事件，或空 SSE
+    API-->>FE: 返回 Last-Event-ID 之后的缓冲事件，或空 SSE
 
     U->>FE: 点击停止生成
     FE->>API: POST /api/chat/stream/stop

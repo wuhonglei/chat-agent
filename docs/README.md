@@ -85,7 +85,7 @@
 
 ### 现网实现
 
-- `conversation.md`：会话路由、草稿激活、侧栏置顶与压缩、搜索（⌘K）、问题导航时间轴、图片上下文下的模型禁用、检查点续跑、ProjectPreview 站点发布与工作区文件预览（Excel / 图片 / SVG / Mermaid / diagram-design HTML）、`/memories` 记忆管理页（含类别筛选）
+- `conversation.md`：会话路由、草稿激活、侧栏置顶与压缩、搜索（⌘K）、问题导航时间轴、图片上下文下的模型禁用、检查点续跑、SSE `id:` / `Last-Event-ID` 续流（游标不在 JSON `seq`）、ProjectPreview 站点发布与工作区文件预览（Excel / 图片 / SVG / Mermaid / diagram-design HTML）、`/memories` 记忆管理页（含类别筛选）
 - `schema-for-backend-usage.md`：前端聊天请求体字段（含 `taskAction`、`language`）与后端消费说明
 - `conversion_cache.md`、`scroll-properties-explanation.md`、`aegis-埋点分析.md`
 
