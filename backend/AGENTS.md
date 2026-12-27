@@ -305,21 +305,32 @@ class Settings(BaseSettings):
 
 ### 流式响应
 
-对话接口使用 SSE (Server-Sent Events) 格式：
+对话接口使用 SSE。服务端只写 `data:` 行，JSON 里用 `type` 分发；**不使用** `event:` 行，也不再发送 `tool_start` / `delta` 顶层事件。`format_sse_message`（`app/utils/model.py`）产出：
 
+```text
+data: {"type":"ack","data":{...}}
 ```
-event: ack
-data: {"id": "...", "role": "user", ...}
 
-event: tool_start
-data: {"tool_name": "..."}
+Redis 版 `StreamRelay` 在转发前加上标准 `id:` 行（1-based 整数）。客户端用请求头 `Last-Event-ID` 回传最近消费的游标；JSON **没有** `seq` 字段。
 
-event: delta
-data: {"content": "..."}
+```text
+id: 1
+data: {"type":"ack","data":{...}}
 
-event: done
-data: {"content_length": 100, ...}
+id: 4
+data: {"type":"content_block","data":{"op":"append","block":{...}}}
 ```
+
+当前 `type`（见 `app/protocols/chat_messages.py`）：
+
+- `ack`：用户消息或助手占位已创建
+- `refresh_conversation`：会话列表元信息需刷新
+- `title`：会话标题生成完成
+- `content_block`：内容块增量（`op` 为 `append` / `delta` / `tool_delta` / `finalize_round` / `done`）
+- `done`：本轮结束；Agent 触达工具轮次上限时 `data` 可含 `iteration_checkpoint`
+- `error`：本轮失败
+
+续流：`POST /api/chat/stream/resume`，请求体只有 `assistant_message_id`。缓冲在 Redis Stream，可跨 worker；TTL 内终态流仍可回放剩余事件。完整约定见 `docs/会话管理.md` §3–4。
 
 ### 认证
 
